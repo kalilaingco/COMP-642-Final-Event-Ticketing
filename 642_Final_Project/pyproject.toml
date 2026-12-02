@@ -1,0 +1,29 @@
+[project]
+name = "642-final-project"
+version = "0.1.0"
+description = "Event ticketing app: Tkinter GUI + FastAPI backend (PostgreSQL/Supabase, MongoDB, Redis)"
+readme = "README.md"
+authors = [
+    { name = "Jacob-Parcell", email = "jakeparcell14@gmail.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "customtkinter>=6.0.0",
+    "fastapi[standard]>=0.165.0",
+    "pymongo>=4.20.2",
+    "python-dotenv>=1.2.4",
+    "redis>=8.2.0",
+    "supabase>=2.34.1",
+]
+
+[project.scripts]
+642-final-project = "_642_final_project:main"
+642-api = "_642_final_project.api.main:run"
+642-check = "_642_final_project.connections:main"
+
+[tool.uv.build-backend]
+module-name = "_642_final_project"
+
+[build-system]
+requires = ["uv_build>=0.13.11,<0.14.0"]
+build-backend = "uv_build"
