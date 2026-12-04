@@ -43,6 +43,9 @@ class Settings:
     # Redis (caching, seat holds, rate limiting)
     redis_url: str = _env("REDIS_URL")
 
+    # The dedicated ADMIN account (02_seed.sql): the GUI's ADMIN entry; it can't write reviews.
+    admin_email: str = _env("ADMIN_EMAIL", "admin@tickets.com")
+
     @property
     def postgres_configured(self) -> bool:
         return bool(self.supabase_url and self.supabase_key)

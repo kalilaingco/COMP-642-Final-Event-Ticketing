@@ -1,0 +1,46 @@
+//Find events containing a particular tag.
+
+    db.event_content.find({'tags': 'Live Music'})
+
+//Find events featuring a particular performer.
+	
+    db.event_content.find({'performers.name': 'Ariana Grande'})
+
+//Find events with reviews above a specified rating.
+
+    db.event_content.find({
+        $expr: {
+            $gte: [
+            { $avg: "$reviews.rating" },
+            4.0
+            ]
+        }
+    })
+
+//Find events containing particular combinations of nested attributes. AKA find 5/5 reviews from after the event 
+	
+    db.event_content.find({'reviews':  {$elemMatch: {rating: 5, reviewType: 'post-event'}}}, {title: 1, category: 1, _id: 0})
+
+//Find concerts belonging to a particular genre. -> rap and hip hop
+    
+    db.event_content.find($and: [
+        {'performers.genres': 'Rap'},
+        {'performers.genres': 'Hip-Hop'}
+    ])
+
+//Create new event
+	
+    db.event_content.insertOne()
+
+//update event
+
+    db.event_content.updateOne(
+        {eventId: '3'},
+        {
+            $set: {status: 'Cancelled'}
+        }
+    )
+
+//Delete event
+
+    db.event_content.deleteOne({eventId: "13"})

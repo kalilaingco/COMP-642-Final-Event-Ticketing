@@ -85,6 +85,10 @@ class EventCard(ctk.CTkFrame):
             label, bg, text_fg = STATUS_BADGES[status]
             ctk.CTkLabel(top, text=f"  {label}  ", height=18, corner_radius=8, fg_color=bg, text_color=text_fg,
                          font=ctk.CTkFont(size=11, weight="bold")).pack(side="left", padx=(8, 0))
+        # view count from the Redis trending set; hidden while 0 (or Redis off)
+        self.views_label = ctk.CTkLabel(top, text="", height=18, text_color=MUTED, font=ctk.CTkFont(size=12))
+        self.views_label.pack(side="right", padx=(0, 4))
+        self.set_views(event.get("viewed") or 0)
 
         ctk.CTkLabel(info, text=event["title"], anchor="w", justify="left", height=26,
                      text_color=MUTED if past else TEXT,
@@ -106,6 +110,9 @@ class EventCard(ctk.CTkFrame):
 
         # Make the whole card clickable / hoverable, including every child.
         self._bind_all(self, on_click)
+
+    def set_views(self, views: int) -> None:
+        self.views_label.configure(text=f"👁 {views:,} view{'s' if views != 1 else ''}" if views else "")
 
     def _bind_all(self, widget, on_click: Callable[[], None]) -> None:
         widget.bind("<Button-1>", lambda _: on_click(), add="+")
@@ -173,6 +180,10 @@ class EventCardList(ctk.CTkScrollableFrame):
 
     def selected(self) -> str | None:
         return self._selected
+
+    def set_views(self, iid: str, views: int) -> None:
+        if iid in self._cards:
+            self._cards[iid].set_views(views)
 
     def _clicked(self, iid: str) -> None:
         if iid == self._selected and self._on_reselect:

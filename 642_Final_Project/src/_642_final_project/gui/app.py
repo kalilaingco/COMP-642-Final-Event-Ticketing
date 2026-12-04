@@ -7,126 +7,29 @@ match the current CTk appearance mode (see `DataTable` / `_style_tables`).
 from __future__ import annotations
 
 import tkinter as tk
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from tkinter import messagebox, ttk
+from tkinter import messagebox
 
 import customtkinter as ctk
-from customtkinter.windows.widgets.scaling import ScalingTracker
 
+from ..config import settings
+from .admin import AdminDashboard
 from .client import ApiClient, ApiError
 from .event_cards import EventCardList
 from .event_details import EventDetailsView
+from .review import ReviewDialog
+from .widgets import COLORS, DataTable, _fmt_dt, _money, _style_tables
 
 CATEGORIES = ["All", "Concert", "Conference", "Sports"]
+ALL_VENUES = "All venues"
 PAYMENT_METHODS = {"Card": "card", "PayPal": "paypal", "Apple Pay": "apple_pay"}
 APPEARANCE_MODES = ["System", "Light", "Dark"]
 MAX_QTY = 50
+TRENDING_LIMIT = 10
+ADMIN_LABEL = "ADMIN"  # top entry in the user menu
+ADMIN_EMAIL = settings.admin_email  # its own account in `users` (02_seed.sql), used for /admin calls
+ORDERS_TAB, ADMIN_TAB = "My Orders", "Admin Dashboard"  # the same tab, renamed by role
 MAX_TICKET_ROWS = 3  # ticket table grows to this many rows, then scrolls (keeps the purchase area compact)
-
-# (light, dark) pairs, matching CTk's own palette
-COLORS = {
-    "table_bg": ("#FFFFFF", "#242424"),
-    "table_fg": ("#1A1A1A", "#DCE4EE"),
-    "heading_bg": ("#E5E5E5", "#2B2B2B"),
-    "selected": ("#3B8ED0", "#1F6AA5"),
-    "muted": ("gray40", "gray60"),
-    "ok": ("#2E9E5B", "#3FBF73"),
-    "off": ("gray55", "gray45"),
-    "error": ("#D64545", "#E05A5A"),
-}
-
-
-def _fmt_dt(value: str) -> str:
-    return datetime.fromisoformat(value).strftime("%b %d, %Y  %I:%M %p")
-
-
-def _money(value) -> str:
-    return f"${Decimal(str(value)):,.2f}"
-
-
-def _mode_color(pair: tuple[str, str]) -> str:
-    return pair[1] if ctk.get_appearance_mode() == "Dark" else pair[0]
-
-
-def _style_tables(root: ctk.CTk) -> None:
-    """(Re)apply Treeview colors for the current light/dark mode.
-
-    Row height is in pixels, so scale it by CTk's DPI factor like CTk widgets.
-    """
-    scale = ScalingTracker.get_widget_scaling(root)
-    style = ttk.Style(root)
-    style.theme_use("clam")
-    bg, fg = _mode_color(COLORS["table_bg"]), _mode_color(COLORS["table_fg"])
-    head, sel = _mode_color(COLORS["heading_bg"]), _mode_color(COLORS["selected"])
-    style.configure(
-        "Treeview",
-        background=bg,
-        fieldbackground=bg,
-        foreground=fg,
-        rowheight=int(30 * scale),
-        borderwidth=0,
-        font=("Segoe UI", 12),
-    )
-    style.map("Treeview", background=[("selected", sel)], foreground=[("selected", "white")])
-    style.configure(
-        "Treeview.Heading",
-        background=head,
-        foreground=fg,
-        relief="flat",
-        font=("Segoe UI", 12, "bold"),
-        padding=(int(6 * scale), int(6 * scale)),
-    )
-    style.map("Treeview.Heading", background=[("active", head)])
-    style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])  # drop the border
-
-    # Tighter variant for the ticket-type table in the side column.
-    style.configure("Compact.Treeview", rowheight=int(26 * scale))
-    style.configure("Compact.Treeview.Heading", padding=(int(6 * scale), int(3 * scale)))
-    style.layout("Compact.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-
-
-class DataTable(ctk.CTkFrame):
-    """A Treeview with headings and a CTk scrollbar inside a rounded frame."""
-
-    def __init__(
-        self, master, columns: dict[str, int], anchors: dict[str, str] | None = None, compact: bool = False
-    ):
-        super().__init__(master, fg_color=COLORS["table_bg"], corner_radius=8)
-        anchors = anchors or {}
-        self.tree = ttk.Treeview(
-            self,
-            columns=list(columns),
-            show="headings",
-            selectmode="browse",
-            style="Compact.Treeview" if compact else "Treeview",
-        )
-        for col, width in columns.items():
-            self.tree.heading(col, text=col.replace("_", " ").title(), anchor=anchors.get(col, "w"))
-            self.tree.column(col, width=width, minwidth=40, anchor=anchors.get(col, "w"))
-        # small requested height: CTkScrollbar defaults to 200px, which would
-        # stretch short tables; pack(fill="y") still sizes it to the tree.
-        self.scroll = ctk.CTkScrollbar(self, command=self.tree.yview, height=16)
-        self.tree.configure(yscrollcommand=self.scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=6)
-        self.scroll.pack(side="right", fill="y", padx=2, pady=6)
-
-    def clear(self) -> None:
-        self.tree.delete(*self.tree.get_children())
-
-    def selected(self) -> str | None:
-        sel = self.tree.selection()
-        return sel[0] if sel else None
-
-    def fit_rows(self, max_rows: int) -> None:
-        """Make the table exactly as tall as its rows; show the scrollbar only beyond max_rows."""
-        rows = len(self.tree.get_children())
-        self.tree.configure(height=max(1, min(rows, max_rows)))
-        if rows > max_rows:
-            if not self.scroll.winfo_manager():
-                self.scroll.pack(side="right", fill="y", padx=2, pady=6, before=self.tree)
-        else:
-            self.scroll.pack_forget()
 
 
 class TicketingApp(ctk.CTk):
@@ -140,8 +43,11 @@ class TicketingApp(ctk.CTk):
 
         self.api = client or ApiClient()
         self.users: dict[str, int] = {}  # option label -> user_id
+        self.admin_user_id: int | None = None  # the user ADMIN acts as
+        self.orders_tab_name = ORDERS_TAB
         self.ticket_types: dict[str, dict] = {}  # tree iid -> ticket type
         self.events: dict[str, dict] = {}  # tree iid -> event
+        self.detail_doc: tuple[str, dict] | None = None  # (event iid, details document) on screen
 
         self.title_font = ctk.CTkFont(size=20, weight="bold")
         self.heading_font = ctk.CTkFont(size=16, weight="bold")
@@ -172,7 +78,7 @@ class TicketingApp(ctk.CTk):
             row=1, column=0, padx=20, sticky="w"
         )
         self.user_menu = ctk.CTkOptionMenu(
-            side, values=["—"], command=lambda _: self.load_orders(), dynamic_resizing=False
+            side, values=["—"], command=lambda _: self._on_user_changed(), dynamic_resizing=False
         )
         self.user_menu.grid(row=2, column=0, padx=20, pady=(4, 12), sticky="ew")
 
@@ -189,9 +95,18 @@ class TicketingApp(ctk.CTk):
         for i, (key, label) in enumerate(
             [("api", "FastAPI"), ("postgres", "PostgreSQL (Supabase)"), ("mongo", "MongoDB"), ("redis", "Redis")]
         ):
-            lbl = ctk.CTkLabel(side, text=f"●  {label}", anchor="w", text_color=COLORS["off"])
-            lbl.grid(row=6 + i, column=0, padx=20, sticky="ew")
+            row = ctk.CTkFrame(side, fg_color="transparent")
+            row.grid(row=6 + i, column=0, padx=20, sticky="ew")
+            lbl = ctk.CTkLabel(row, text=f"●  {label}", anchor="w", text_color=COLORS["off"])
+            lbl.pack(side="left")
             self.status_labels[key] = lbl
+        # On/off switch for the API's Redis event cache, beside the Redis status.
+        # Only caching is affected; trending view counts keep working.
+        self.redis_switch = ctk.CTkSwitch(
+            row, text="Off", width=60, switch_width=34, switch_height=16, command=self._toggle_redis_cache
+        )
+        self.redis_switch.pack(side="right")
+        self.redis_switch.configure(state="disabled")
         self.repo_label = ctk.CTkLabel(side, text="", font=self.small_font, text_color=COLORS["muted"])
         self.repo_label.grid(row=10, column=0, padx=20, pady=(2, 14), sticky="w")
 
@@ -203,18 +118,27 @@ class TicketingApp(ctk.CTk):
         appearance.grid(row=12, column=0, padx=20, pady=(4, 20), sticky="ew")
 
     def _build_main(self) -> None:
-        self.tabs = ctk.CTkTabview(self, corner_radius=10)
+        self.tabs = ctk.CTkTabview(self, corner_radius=10, command=self._on_tab_changed)
         self.tabs.grid(row=0, column=1, sticky="nsew", padx=16, pady=(6, 16))
         self._build_events_tab(self.tabs.add("Browse Events"))
-        self._build_orders_tab(self.tabs.add("My Orders"))
+        self._build_trending_tab(self.tabs.add("Trending Events"))
+        self._build_orders_tab(self.tabs.add(ORDERS_TAB))
 
     def _build_events_tab(self, tab: ctk.CTkFrame) -> None:
         tab.grid_columnconfigure(0, weight=1)
         tab.grid_rowconfigure(1, weight=1)
 
-        self.category = ctk.CTkSegmentedButton(tab, values=CATEGORIES, command=lambda _: self.load_events())
+        filters = ctk.CTkFrame(tab, fg_color="transparent")
+        filters.grid(row=0, column=0, sticky="ew", pady=(4, 10))
+        self.category = ctk.CTkSegmentedButton(filters, values=CATEGORIES, command=lambda _: self.load_events())
         self.category.set("All")
-        self.category.grid(row=0, column=0, sticky="w", pady=(4, 10))
+        self.category.pack(side="left")
+        # Venue filter: the API answers it with Q1 (events JOIN venues WHERE v.name = :venue).
+        self.venue_menu = ctk.CTkOptionMenu(
+            filters, values=[ALL_VENUES], width=200, dynamic_resizing=False, command=lambda _: self.load_events()
+        )
+        self.venue_menu.set(ALL_VENUES)
+        self.venue_menu.pack(side="left", padx=(10, 0))
 
         self.events_list = EventCardList(
             tab, on_select=self._on_event_selected, on_reselect=self.show_event_details
@@ -269,13 +193,41 @@ class TicketingApp(ctk.CTk):
         )
         self.buy_button.pack(side="right")
 
-    def _build_orders_tab(self, tab: ctk.CTkFrame) -> None:
+    def _build_trending_tab(self, tab: ctk.CTkFrame) -> None:
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(1, weight=1)
-        self.orders_summary = ctk.CTkLabel(tab, text="", font=self.heading_font, anchor="w")
+        tab.grid_rowconfigure(2, weight=1)
+        head = ctk.CTkFrame(tab, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(4, 2))
+        ctk.CTkLabel(head, text=f"Top {TRENDING_LIMIT} most-viewed events", font=self.heading_font).pack(side="left")
+        ctk.CTkButton(head, text="⟳", width=32, command=self.load_trending).pack(side="right")
+        self.trending_note = ctk.CTkLabel(
+            tab, text="", font=self.small_font, text_color=COLORS["muted"], anchor="w", justify="left"
+        )
+        self.trending_note.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        self.trending_table = DataTable(
+            tab,
+            {"rank": 60, "event": 280, "category": 110, "date": 190, "venue": 200, "views": 90},
+            anchors={"rank": "center", "views": "e"},
+        )
+        self.trending_table.grid(row=2, column=0, sticky="nsew")
+        self.trending_table.tree.bind("<Double-1>", lambda _: self._open_trending_event())
+
+    def _build_orders_tab(self, tab: ctk.CTkFrame) -> None:
+        """Customers see their orders here; ADMIN sees the Admin Dashboard in the same tab."""
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+        self.admin_view = AdminDashboard(
+            tab, self.api, admin_id=lambda: self.admin_user_id, on_events_changed=self._on_events_changed,
+            heading_font=self.heading_font,
+        )
+        self.orders_view = ctk.CTkFrame(tab, fg_color="transparent")
+        self.orders_view.grid(row=0, column=0, sticky="nsew")
+        self.orders_view.grid_columnconfigure(0, weight=1)
+        self.orders_view.grid_rowconfigure(1, weight=1)
+        self.orders_summary = ctk.CTkLabel(self.orders_view, text="", font=self.heading_font, anchor="w")
         self.orders_summary.grid(row=0, column=0, sticky="ew", pady=(4, 10))
         self.orders_table = DataTable(
-            tab,
+            self.orders_view,
             {"order": 70, "date": 190, "event": 250, "ticket": 130, "qty": 60, "unit_price": 100, "total": 100},
             anchors={"order": "center", "qty": "center", "unit_price": "e", "total": "e"},
         )
@@ -312,6 +264,21 @@ class TicketingApp(ctk.CTk):
         color = {"ok": "ok", "configured": "ok", "error": "error"}.get(state, "off")
         self.status_labels[key].configure(text_color=COLORS[color])
 
+    def _show_redis_switch(self, enabled: bool, available: bool) -> None:
+        self.redis_switch.configure(state="normal" if available else "disabled", text="On" if enabled else "Off")
+        if enabled:
+            self.redis_switch.select()
+        else:
+            self.redis_switch.deselect()
+
+    def _toggle_redis_cache(self) -> None:
+        want = bool(self.redis_switch.get())
+        result = self._call(self.api.set_cache, want)
+        if result is None:  # API unreachable or refused: put the switch back
+            self._show_redis_switch(not want, available=False)
+            return
+        self._show_redis_switch(result["enabled"], available=True)
+
     def _call(self, fn, *args):
         """Run an API call; on failure mark the API offline instead of crashing."""
         try:
@@ -325,6 +292,36 @@ class TicketingApp(ctk.CTk):
     def current_user_id(self) -> int | None:
         return self.users.get(self.user_menu.get())
 
+    @property
+    def is_admin(self) -> bool:
+        return self.user_menu.get() == ADMIN_LABEL
+
+    def _apply_role(self) -> None:
+        """Rename the orders tab and swap its content to match the selected user."""
+        want = ADMIN_TAB if self.is_admin else ORDERS_TAB
+        if self.orders_tab_name != want:
+            self.tabs.rename(self.orders_tab_name, want)
+            self.orders_tab_name = want
+        if self.is_admin:
+            self.orders_view.grid_remove()
+            self.admin_view.grid(row=0, column=0, sticky="nsew")
+            if self.tabs.get() == ADMIN_TAB:
+                self.admin_view.show()
+        else:
+            self.admin_view.grid_remove()
+            self.orders_view.grid()
+
+    def _on_user_changed(self) -> None:
+        self._apply_role()
+        self._update_buy_button()
+        self.load_orders()
+        self._render_details()  # the review button depends on who's selected
+
+    def _on_events_changed(self) -> None:
+        """An admin created/edited/deleted an event: refresh the customer-facing views."""
+        self.load_events()
+        self.load_trending()
+
     # ---------- data loading ----------
 
     def refresh_all(self) -> None:
@@ -332,6 +329,7 @@ class TicketingApp(ctk.CTk):
         if health is None:
             for key in ("postgres", "mongo", "redis"):
                 self._set_status(key, "off")
+            self._show_redis_switch(False, available=False)
             messagebox.showwarning(
                 "API offline",
                 "Could not reach the FastAPI backend.\n\nStart it with:  uv run 642-api\nthen click Refresh.",
@@ -340,21 +338,76 @@ class TicketingApp(ctk.CTk):
         for key in ("api", "postgres", "mongo", "redis"):
             self._set_status(key, health[key])
         self.repo_label.configure(text=f"Repository: {health['repository']}")
+        self._show_redis_switch(health["redis_cache"], available=health["redis"] == "ok")
         self.load_users()
+        self.load_venues()
         self.load_events()
         self.load_orders()
+        self.load_trending()
+
+    def _on_tab_changed(self) -> None:
+        if self.tabs.get() == "Trending Events":
+            self.load_trending()
+        elif self.tabs.get() == ADMIN_TAB:
+            self.admin_view.show()
+
+    def load_trending(self) -> None:
+        """Top events from the Redis sorted set; `viewed` is the popularity score."""
+        self.trending_table.clear()
+        try:
+            events = self.api.trending(TRENDING_LIMIT)
+        except ApiError as e:
+            self.trending_note.configure(text=f"Trending unavailable: {e}")
+            return
+        if not events:
+            self.trending_note.configure(text="No views yet. Open some events in Browse Events.")
+            return
+        self.trending_note.configure(text="Popularity score = number of views.  Double-click an event to open it.")
+        for rank, e in enumerate(events, start=1):
+            self.trending_table.tree.insert(
+                "",
+                "end",
+                iid=str(e["event_id"]),
+                values=(f"#{rank}", e["title"], e["category"].title(), _fmt_dt(e["start_time"]), e["venue_name"],
+                        f"{e['viewed']:,}"),
+            )
+
+    def _open_trending_event(self) -> None:
+        iid = self.trending_table.selected()
+        if iid is None:
+            return
+        self.tabs.set("Browse Events")
+        if iid not in self.events:  # filtered out by the current category/venue
+            self.category.set("All")
+            self.venue_menu.set(ALL_VENUES)
+            self.load_events()
+        self.events_list.select(iid)
 
     def load_users(self) -> None:
         users = self._call(self.api.users) or []
-        self.users = {f"{u['full_name']}": u["user_id"] for u in users}
+        admin = next((u for u in users if u.get("email") == ADMIN_EMAIL and u.get("role") == "admin"), None)
+        self.admin_user_id = admin["user_id"] if admin else None
+        # ADMIN first (its own account), then every other user as an ordinary entry.
+        self.users = {ADMIN_LABEL: self.admin_user_id} if admin else {}
+        self.users |= {u["full_name"]: u["user_id"] for u in users if u is not admin}
         labels = list(self.users) or ["—"]
         self.user_menu.configure(values=labels)
-        if self.user_menu.get() not in self.users:
-            self.user_menu.set(labels[0])
+        if self.user_menu.get() not in self.users:  # start as a customer, not ADMIN
+            self.user_menu.set(next((l for l in labels if l != ADMIN_LABEL), labels[0]))
+        self._apply_role()
+
+    def load_venues(self) -> None:
+        venues = self._call(self.api.venues) or []
+        names = [ALL_VENUES] + [v["name"] for v in venues]
+        self.venue_menu.configure(values=names)
+        if self.venue_menu.get() not in names:
+            self.venue_menu.set(ALL_VENUES)
 
     def load_events(self) -> None:
-        cat = self.category.get()
-        events = self._call(self.api.events, None if cat == "All" else cat.lower()) or []
+        cat, venue = self.category.get(), self.venue_menu.get()
+        events = self._call(
+            self.api.events, None if cat == "All" else cat.lower(), None if venue == ALL_VENUES else venue
+        ) or []
         self.events_list.clear()
         self.events.clear()
         self._show_event(None)
@@ -379,9 +432,51 @@ class TicketingApp(ctk.CTk):
         self.details_view.show_message(event["title"], "Loading details…", meta)
         self.details_view.update_idletasks()
         try:
-            self.details_view.show_document(self.api.event_details(int(iid)), meta)
+            doc = self.api.event_details(int(iid))  # counts as a view (Redis trending set)
         except ApiError as e:
+            self.detail_doc = None
             self.details_view.show_message(event["title"], f"Details unavailable.\n\n{e}", meta)
+            return
+        event["viewed"] = doc.get("viewed", 0)
+        self.events_list.set_views(iid, event["viewed"])
+        self.detail_doc = (iid, doc)
+        self._render_details()
+
+    def _render_details(self) -> None:
+        """Draw the details document on screen, with a review button if the selected user may review.
+
+        Re-drawing (after switching user or posting a review) doesn't refetch the
+        details, so it doesn't count another view.
+        """
+        if self.detail_doc is None or self.detail_doc[0] != self.events_list.selected():
+            return
+        iid, doc = self.detail_doc
+        event = self.events[iid]
+        meta = f"{event['venue_name']}\n{_fmt_dt(event['start_time'])}"
+        action, note = None, ""
+        uid = self.current_user_id
+        if uid is not None and not self.is_admin:  # ADMIN never gets a review button
+            try:
+                check = self.api.review_eligibility(int(iid), uid)
+            except ApiError:
+                check = None
+            if check and check["can_review"]:
+                label = "Edit your review" if check.get("existing") else "Write a review"
+                action = (label, lambda: self._open_review(iid, check))
+            elif check:
+                note = check["reason"]
+        self.details_view.show_document(doc, meta, review_action=action, review_note=note)
+
+    def _open_review(self, iid: str, check: dict) -> None:
+        def saved(doc: dict) -> None:
+            if self.detail_doc and self.detail_doc[0] == iid:
+                doc["viewed"] = self.detail_doc[1].get("viewed", 0)
+                self.detail_doc = (iid, doc)
+                self._render_details()
+
+        ReviewDialog(
+            self, self.api, self.events[iid], self.current_user_id, check["review_type"], check.get("existing"), saved
+        )
 
     def _show_event(self, event: dict | None) -> None:
         self.tt_table.clear()
@@ -406,13 +501,18 @@ class TicketingApp(ctk.CTk):
             self.tt_table.tree.insert("", "end", iid=tid, values=(t["name"], _money(t["price"]), left or "Sold out"))
         self.tt_table.fit_rows(MAX_TICKET_ROWS)
         # completed events can't be purchased
-        purchasable = self.events[iid]["status"] == "scheduled"
+        self._update_buy_button()
+
+    def _update_buy_button(self) -> None:
+        # Completed events can't be bought, and ADMIN manages events rather than buying tickets.
+        iid = self.events_list.selected()
+        purchasable = iid in self.events and self.events[iid]["status"] == "scheduled" and not self.is_admin
         self.buy_button.configure(state="normal" if purchasable else "disabled")
 
     def load_orders(self) -> None:
         self.orders_table.clear()
         uid = self.current_user_id
-        if uid is None:
+        if uid is None or self.is_admin:
             self.orders_summary.configure(text="")
             return
         orders = self._call(self.api.orders, uid) or []
@@ -442,6 +542,9 @@ class TicketingApp(ctk.CTk):
         uid, tid, qty = self.current_user_id, self.tt_table.selected(), self._qty()
         if uid is None:
             messagebox.showinfo("Buy tickets", "Select a user first.")
+            return
+        if self.is_admin:
+            messagebox.showinfo("Buy tickets", "ADMIN can't buy tickets. Switch to a user account.")
             return
         if tid is None:
             messagebox.showinfo("Buy tickets", "Select an event and a ticket type first.")

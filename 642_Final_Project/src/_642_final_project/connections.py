@@ -23,9 +23,9 @@ def check_supabase() -> CheckResult:
     if not settings.postgres_configured:
         return CheckResult("not configured")
     try:
-        from supabase import create_client
+        from .db_timing import timed_supabase_client
 
-        client = create_client(settings.supabase_url, settings.supabase_key)
+        client = timed_supabase_client(settings.supabase_url, settings.supabase_key)
         # A cheap round-trip through PostgREST to a table from 01_schema.sql.
         resp = client.table("events").select("event_id", count="exact").limit(1).execute()
         return CheckResult("ok", f"events table reachable ({resp.count} rows visible)")
@@ -39,7 +39,11 @@ def check_mongo() -> CheckResult:
     try:
         from pymongo import MongoClient
 
-        with MongoClient(settings.mongo_uri, serverSelectionTimeoutMS=TIMEOUT_S * 1000) as client:
+        from .db_timing import MONGO_LISTENERS
+
+        with MongoClient(
+            settings.mongo_uri, serverSelectionTimeoutMS=TIMEOUT_S * 1000, event_listeners=MONGO_LISTENERS
+        ) as client:
             client.admin.command("ping")
             if not settings.mongo_db:
                 return CheckResult("ok", "ping succeeded (MONGO_DB not set)")
@@ -53,9 +57,9 @@ def check_redis() -> CheckResult:
     if not settings.redis_configured:
         return CheckResult("not configured")
     try:
-        import redis
+        from .db_timing import TimedRedis
 
-        client = redis.Redis.from_url(settings.redis_url, socket_timeout=TIMEOUT_S)
+        client = TimedRedis.from_url(settings.redis_url, socket_timeout=TIMEOUT_S)
         client.ping()
         return CheckResult("ok", "ping succeeded")
     except Exception as e:  # noqa: BLE001

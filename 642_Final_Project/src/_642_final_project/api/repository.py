@@ -11,13 +11,28 @@ The API routes only talk to the `Repository` protocol. Implementations:
 from __future__ import annotations
 
 import threading
+from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Protocol
 
 from ..config import settings
 from . import seed
-from .schemas import Event, Order, OrderCreate, OrderItem, TicketType, User, Venue
+from .schemas import (
+    Event,
+    EventIn,
+    EventSales,
+    InventoryRow,
+    Order,
+    OrderCreate,
+    OrderItem,
+    SalesReport,
+    TicketType,
+    User,
+    Venue,
+)
 
 
 class NotFoundError(Exception):
@@ -32,6 +47,10 @@ class SoldOutError(Exception):
     """
 
 
+class ConflictError(Exception):
+    """The change would break a business rule (e.g. deleting an event that has sales)."""
+
+
 class Repository(Protocol):
     name: str
 
@@ -42,6 +61,14 @@ class Repository(Protocol):
     def list_ticket_types(self, event_id: int) -> list[TicketType]: ...
     def create_order(self, order: OrderCreate) -> Order: ...
     def list_orders(self, user_id: int) -> list[Order]: ...
+    # admin (SupabaseRepository only; the in-memory fallback is read-only for these)
+    def get_user(self, user_id: int) -> User: ...
+    def has_purchased(self, user_id: int, event_id: int) -> bool: ...
+    def sales_report(self) -> SalesReport: ...
+    def inventory(self) -> list[InventoryRow]: ...
+    def create_event(self, data: EventIn) -> Event: ...
+    def update_event(self, event_id: int, data: EventIn) -> Event: ...
+    def delete_event(self, event_id: int) -> None: ...
 
 
 class InMemoryRepository:
@@ -153,9 +180,14 @@ class SupabaseRepository:
     )
 
     def __init__(self, url: str, key: str) -> None:
-        from supabase import create_client
+        from ..db_timing import timed_supabase_client
 
-        self._db = create_client(url, key)
+        self._db = timed_supabase_client(url, key)  # logs each request's time
+
+    @property
+    def client(self):
+        """The Supabase client, for the 03_queries.sql reports in queries.py."""
+        return self._db
 
     # ---- mapping helpers ----
 
@@ -260,6 +292,192 @@ class SupabaseRepository:
             .data
         )
         return [self._order(r) for r in rows]
+
+    # ---- admin ----
+
+    @staticmethod
+    @contextmanager
+    def _db_errors() -> Iterator[None]:
+        """Turn PostgREST failures (permissions, constraints) into RepositoryError."""
+        from postgrest.exceptions import APIError
+
+        try:
+            yield
+        except APIError as e:
+            raise RepositoryError(f"{e.code}: {e.message}") from e
+
+    @staticmethod
+    def _event_row(data: EventIn) -> dict:
+        return {
+            "venue_id": data.venue_id,
+            "title": data.title.strip(),
+            "category": data.category,
+            "start_time": data.start_time.isoformat(),
+            "end_time": data.end_time.isoformat(),
+            "status": data.status,
+        }
+
+    def _require_venue(self, venue_id: int) -> None:
+        if not self._db.table("venues").select("venue_id").eq("venue_id", venue_id).execute().data:
+            raise NotFoundError(f"Venue {venue_id} not found")
+
+    def get_user(self, user_id: int) -> User:
+        rows = (
+            self._db.table("users").select("user_id, email, full_name, role").eq("user_id", user_id).execute().data
+        )
+        if not rows:
+            raise NotFoundError(f"User {user_id} not found")
+        return User(**rows[0])
+
+    def has_purchased(self, user_id: int, event_id: int) -> bool:
+        """Has this user ordered at least one ticket for this event?
+
+        order_items JOIN orders JOIN ticket_types WHERE o.user_id = :user AND t.event_id = :event LIMIT 1
+        """
+        rows = (
+            self._db.table("order_items")
+            .select("order_item_id, orders!inner(user_id), ticket_types!inner(event_id)")
+            .eq("orders.user_id", user_id)
+            .eq("ticket_types.event_id", event_id)
+            .limit(1)
+            .execute()
+            .data
+        )
+        return bool(rows)
+
+    def sales_report(self) -> SalesReport:
+        events = self.list_events()
+        types = self._db.table("ticket_types").select("event_id, quantity_total, quantity_sold").execute().data
+        items = self._db.table("order_items").select("order_id, quantity, unit_price, ticket_types(event_id)").execute().data
+
+        capacity: dict[int, int] = defaultdict(int)
+        sold: dict[int, int] = defaultdict(int)
+        for t in types:
+            capacity[t["event_id"]] += t["quantity_total"]
+            sold[t["event_id"]] += t["quantity_sold"]
+        revenue: dict[int, Decimal] = defaultdict(Decimal)
+        orders: dict[int, set[int]] = defaultdict(set)
+        for i in items:
+            eid = i["ticket_types"]["event_id"]
+            revenue[eid] += _money(i["unit_price"]) * i["quantity"]
+            orders[eid].add(i["order_id"])
+
+        rows = [
+            EventSales(
+                event_id=e.event_id,
+                title=e.title,
+                category=e.category,
+                start_time=e.start_time,
+                status=e.status,
+                orders=len(orders[e.event_id]),
+                tickets_sold=sold[e.event_id],
+                capacity=capacity[e.event_id],
+                revenue=revenue[e.event_id],
+            )
+            for e in events
+        ]
+        rows.sort(key=lambda r: (r.revenue, r.tickets_sold), reverse=True)
+        return SalesReport(
+            total_revenue=sum((r.revenue for r in rows), Decimal("0")),
+            total_tickets_sold=sum(r.tickets_sold for r in rows),
+            total_orders=len({i["order_id"] for i in items}),
+            events=rows,
+        )
+
+    def inventory(self) -> list[InventoryRow]:
+        rows = (
+            self._db.table("ticket_types")
+            .select("*, events(title, status, start_time)")
+            .execute()
+            .data
+        )
+        rows.sort(key=lambda r: (r["events"]["start_time"], r["ticket_type_id"]))
+        return [
+            InventoryRow(
+                ticket_type_id=r["ticket_type_id"],
+                event_id=r["event_id"],
+                event_title=r["events"]["title"],
+                event_status=r["events"]["status"],
+                name=r["name"],
+                price=_money(r["price"]),
+                quantity_total=r["quantity_total"],
+                quantity_sold=r["quantity_sold"],
+                remaining=r["quantity_total"] - r["quantity_sold"],
+            )
+            for r in rows
+        ]
+
+    def create_event(self, data: EventIn) -> Event:
+        self._require_venue(data.venue_id)
+        with self._db_errors():
+            event_id = self._db.table("events").insert(self._event_row(data)).execute().data[0]["event_id"]
+            if data.ticket_types:
+                try:
+                    self._db.table("ticket_types").insert(
+                        [
+                            {"event_id": event_id, "name": t.name.strip(), "price": str(t.price),
+                             "quantity_total": t.quantity_total}
+                            for t in data.ticket_types
+                        ]
+                    ).execute()
+                except Exception:
+                    # No multi-statement transactions over PostgREST: undo the event by hand.
+                    self._db.table("events").delete().eq("event_id", event_id).execute()
+                    raise
+        return self.get_event(event_id)
+
+    def update_event(self, event_id: int, data: EventIn) -> Event:
+        self.get_event(event_id)
+        self._require_venue(data.venue_id)
+        existing = {t.ticket_type_id: t for t in self.list_ticket_types(event_id)}
+
+        # Validate everything before writing anything.
+        keep: set[int] = set()
+        for t in data.ticket_types:
+            if t.ticket_type_id is None:
+                continue
+            current = existing.get(t.ticket_type_id)
+            if current is None:
+                raise NotFoundError(f"Ticket type {t.ticket_type_id} does not belong to event {event_id}")
+            if t.quantity_total < current.quantity_sold:
+                raise ConflictError(
+                    f"'{current.name}' already has {current.quantity_sold} sold; quantity can't go below that"
+                )
+            keep.add(t.ticket_type_id)
+        removed = [tt for tid, tt in existing.items() if tid not in keep]
+        for tt in removed:
+            if tt.quantity_sold:
+                raise ConflictError(f"Can't remove '{tt.name}': {tt.quantity_sold} ticket(s) already sold")
+
+        with self._db_errors():
+            self._db.table("events").update(self._event_row(data)).eq("event_id", event_id).execute()
+            for t in data.ticket_types:
+                row = {"name": t.name.strip(), "price": str(t.price), "quantity_total": t.quantity_total}
+                if t.ticket_type_id is None:
+                    self._db.table("ticket_types").insert({**row, "event_id": event_id}).execute()
+                else:
+                    self._db.table("ticket_types").update(row).eq("ticket_type_id", t.ticket_type_id).execute()
+            if removed:
+                self._db.table("ticket_types").delete().in_(
+                    "ticket_type_id", [tt.ticket_type_id for tt in removed]
+                ).execute()
+        return self.get_event(event_id)
+
+    def delete_event(self, event_id: int) -> None:
+        self.get_event(event_id)
+        type_ids = [t.ticket_type_id for t in self.list_ticket_types(event_id)]
+        if type_ids:
+            sold = self._db.table("order_items").select("quantity").in_("ticket_type_id", type_ids).execute().data
+            if sold:
+                n = sum(r["quantity"] for r in sold)
+                raise ConflictError(
+                    f"Event {event_id} has {n} ticket(s) sold, so deleting it would erase order history. "
+                    "Set its status to 'cancelled' instead."
+                )
+        with self._db_errors():
+            if type_ids:
+                self._db.table("ticket_types").delete().eq("event_id", event_id).execute()
+            self._db.table("events").delete().eq("event_id", event_id).execute()
 
 
 _repository: Repository | None = None

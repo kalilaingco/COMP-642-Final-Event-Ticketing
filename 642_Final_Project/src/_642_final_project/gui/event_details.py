@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import tkinter as tk
+from collections.abc import Callable
 from typing import Any
 
 import customtkinter as ctk
@@ -20,7 +21,7 @@ STAR = ("#D99A00", "#F2B705")
 WRAP = 330  # label wrap width in (unscaled) px
 
 # Already shown in the header / main window, or rendered specially.
-SKIP_KEYS = {"eventId", "venueId", "title", "category", "startTime", "endTime", "status", "tags", "reviews"}
+SKIP_KEYS = {"viewed", "eventId", "venueId", "title", "category", "startTime", "endTime", "status", "tags", "reviews"}
 # Preferred section order; anything else follows alphabetically.
 SECTION_ORDER = [
     "performers", "speakers", "teams", "schedule",
@@ -78,7 +79,14 @@ class EventDetailsView(ctk.CTkScrollableFrame):
             self._text(meta, text_color=MUTED)
         self._text(message, text_color=MUTED, pady=(10, 2))
 
-    def show_document(self, doc: dict[str, Any], meta: str = "") -> None:
+    def show_document(
+        self,
+        doc: dict[str, Any],
+        meta: str = "",
+        review_action: tuple[str, Callable[[], None]] | None = None,
+        review_note: str = "",
+    ) -> None:
+        """review_action: (button text, callback) shown under Reviews; review_note: a muted line instead."""
         self._clear()
         self._header(doc, meta)
 
@@ -99,7 +107,7 @@ class EventDetailsView(ctk.CTkScrollableFrame):
             else:
                 self._list(value)
 
-        self._reviews(doc.get("reviews") or [])
+        self._reviews(doc.get("reviews") or [], review_action, review_note)
         self._parent_canvas.yview_moveto(0)
 
     # ---------- building blocks ----------
@@ -205,13 +213,25 @@ class EventDetailsView(ctk.CTkScrollableFrame):
                 self._text(text, parent=card).grid(row=i, column=0, sticky="ew", padx=12, pady=1)
             card.grid_rowconfigure(len(day.get("sessions") or []) + 1, minsize=8)
 
-    def _reviews(self, reviews: list[dict[str, Any]]) -> None:
+    def _reviews(
+        self,
+        reviews: list[dict[str, Any]],
+        action: tuple[str, Callable[[], None]] | None = None,
+        note: str = "",
+    ) -> None:
         ratings = [r["rating"] for r in reviews if isinstance(r.get("rating"), (int, float))]
         title = "Reviews"
         if ratings:
             avg = sum(ratings) / len(ratings)
             title += f"   {_stars(avg)}  {avg:.1f} ({len(ratings)})"
         self._section(title)
+        if action:
+            text, command = action
+            button = ctk.CTkButton(self.body, text=text, width=160, height=30, command=command)
+            button.grid(row=self._row, column=0, sticky="w", padx=12, pady=(0, 8))
+            self._row += 1
+        elif note:
+            self._text(note, text_color=MUTED, font=self.small, pady=(0, 6))
         if not reviews:
             self._text("No reviews yet.", text_color=MUTED)
             return

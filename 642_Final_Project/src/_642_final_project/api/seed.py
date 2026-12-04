@@ -23,6 +23,7 @@ USERS = [
             ("jamal.wright@gmail.com", "Jamal Wright", "customer"),
             ("kenji.sato@outlook.com", "Kenji Sato", "customer"),
             ("lena.fischer@gmail.com", "Lena Fischer", "customer"),
+            ("admin@tickets.com", "ADMIN", "admin"),  # the GUI's ADMIN entry
         ],
         start=1,
     )

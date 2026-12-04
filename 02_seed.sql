@@ -10,7 +10,9 @@ INSERT INTO users (email, full_name, role) VALUES
 ('isla.brooks@yahoo.com', 'Isla Brooks', 'customer'),
 ('jamal.wright@gmail.com', 'Jamal Wright', 'customer'),
 ('kenji.sato@outlook.com', 'Kenji Sato', 'customer'),
-('lena.fischer@gmail.com', 'Lena Fischer', 'customer');
+('lena.fischer@gmail.com', 'Lena Fischer', 'customer'),
+-- Dedicated account for the GUI's ADMIN entry (last, so the other user_ids stay stable).
+('admin@tickets.com', 'ADMIN', 'admin');
 
 INSERT INTO venues (name, address, city, capacity) VALUES
 ('Crypto.com Arena', '1111 S Figueroa St', 'Los Angeles', 20000),
