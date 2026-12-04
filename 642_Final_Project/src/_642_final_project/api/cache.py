@@ -47,6 +47,10 @@ def details_key(event_id: int) -> str:
     return f"{PREFIX}:event:{event_id}:details"
 
 
+def eligibility_key(event_id: int, user_id: int) -> str:
+    return f"{PREFIX}:event:{event_id}:eligibility:user:{user_id}"
+
+
 @lru_cache
 def _adapter(type_: Any) -> TypeAdapter:
     return TypeAdapter(type_)
@@ -118,6 +122,14 @@ class EventCache:
     def invalidate_ticket_types(self) -> None:
         """Drop every cached ticket-type list (sold counts change when an order is placed)."""
         self._delete_matching(f"{PREFIX}:event:*:ticket-types")
+
+    def invalidate_eligibility(self, user_id: int, event_id: int | None = None) -> None:
+        """Drop a user's cached review-eligibility answers: for one event (they reviewed it)
+        or for every event (they placed an order, so they may now hold tickets)."""
+        if event_id is not None:
+            self._delete_matching(eligibility_key(event_id, user_id))
+        else:
+            self._delete_matching(f"{PREFIX}:event:*:eligibility:user:{user_id}")
 
     def _delete_matching(self, pattern: str) -> None:
         # Runs even while caching is switched off, so entries never outlive a change.

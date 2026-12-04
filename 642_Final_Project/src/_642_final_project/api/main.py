@@ -212,14 +212,33 @@ def _review_check(event_id: int, user_id: int, repo: Repository) -> ReviewEligib
 
 
 @app.get("/events/{event_id}/reviews/eligibility", response_model=ReviewEligibility)
-def review_eligibility(event_id: int, user_id: int, repo: Repo, store: ContentStore) -> ReviewEligibility:
-    """Can this user review this event right now? Includes their existing review of that type, if any."""
+def review_eligibility(
+    event_id: int, user_id: int, repo: Repo, store: ContentStore, cache: Cache, response: Response
+) -> ReviewEligibility:
+    """Can this user review this event right now? Includes their existing review of that type, if any.
+
+    Cached per (event, user). Placing an order or posting a review drops the
+    affected entries; the 60 s TTL bounds the pre-/post-event switch at start time.
+    """
+    try:
+        check, response.headers["X-Cache"] = cache.get_or_load(
+            keys.eligibility_key(event_id, user_id),
+            ReviewEligibility,
+            lambda: _load_review_eligibility(event_id, user_id, repo, store),
+        )
+    except PyMongoError:
+        # Eligibility still stands; the GUI just won't prefill. Not cached, so the
+        # existing review shows up once MongoDB answers again.
+        check = _review_check(event_id, user_id, repo)
+    return check
+
+
+def _load_review_eligibility(
+    event_id: int, user_id: int, repo: Repository, store: EventContentStore | None
+) -> ReviewEligibility:
     check = _review_check(event_id, user_id, repo)
     if check.can_review and store is not None:
-        try:
-            check.existing = store.get_review(event_id, user_id, check.review_type)
-        except PyMongoError:
-            pass  # eligibility still stands; the GUI just won't prefill
+        check.existing = store.get_review(event_id, user_id, check.review_type)  # PyMongoError: caller handles
     return check
 
 
@@ -239,6 +258,7 @@ def add_review(event_id: int, review: ReviewIn, repo: Repo, store: ContentStore,
     if not saved:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No details document for event {event_id}")
     cache.invalidate_details(event_id)
+    cache.invalidate_eligibility(review.user_id, event_id)  # its `existing` review changed
     return _load_event_details(event_id, repo, store)  # fresh, with reviewer names; doesn't count as a view
 
 
@@ -254,6 +274,8 @@ def create_order(order: OrderCreate, repo: Repo, cache: Cache) -> Order:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from e
     # Sold counts changed, so cached ticket-type lists are stale.
     cache.invalidate_ticket_types()
+    # The buyer may now hold tickets to events they couldn't review before.
+    cache.invalidate_eligibility(order.user_id)
     return created
 
 

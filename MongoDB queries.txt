@@ -1,6 +1,6 @@
 //Find events containing a particular tag.
 
-    db.event_content.find({'tags': 'Live Music'})
+    db.event_content.find({'tags': 'Live Music'}, {_id: 0})
 
 //Find events featuring a particular performer.
 	
@@ -12,9 +12,16 @@
         $expr: {
             $gte: [
             { $avg: "$reviews.rating" },
-            4.0
+            4.5
             ]
         }
+    })
+
+//Find review for an event from a specific user
+
+    db.event_content.find(
+        { eventId: 6 },
+        { _id: 0, reviews: { $elemMatch: { userId: 5, reviewType: "pre-event" }} 
     })
 
 //Find events containing particular combinations of nested attributes. AKA find 5/5 reviews from after the event 
@@ -23,24 +30,66 @@
 
 //Find concerts belonging to a particular genre. -> rap and hip hop
     
-    db.event_content.find($and: [
+    db.event_content.find({$and: [
         {'performers.genres': 'Rap'},
         {'performers.genres': 'Hip-Hop'}
-    ])
+    ]}, {title: 1, _id: 0, performers: 1})
 
-//Create new event
+//Create new event document
 	
-    db.event_content.insertOne()
+    db.event_content.insertOne(
+    {
+        "eventId": 101,
+        "venueId": 1,
+        "title": "Oingo Boingo",
+        "category": "concert",
+        "startTime": {
+            "$date": "2026-12-16T20:00:00.000Z"
+        },
+        "endTime": {
+            "$date": "2026-12-16T23:30:00.000Z"
+        },
+        "status": "scheduled",
+        "performers": [
+            {
+            "name": "Danny Elfman",
+            "role": "Headliner",
+            "genres": [
+                "Spooky",
+                "Rock",
+                "Orchestral"
+            ]
+            }
+        ],
+        "tags": [
+            "Live Music",
+            "Halloween",
+            "Orchestra"
+        ],
+        "concertDetails": {
+            "performanceType": "Solo Headliner",
+            "audience": "General Admission and Reserved Seating"
+        },
+        "reviews":
+            {
+            "userId": 12,
+            "rating": 5,
+            "comment": "I love you Mr Skellington",
+            "reviewType": "pre-event"
+            },
 
-//update event
+    })
+
+
+//update event document
 
     db.event_content.updateOne(
-        {eventId: '3'},
+        {eventId: 101},
         {
-            $set: {status: 'Cancelled'}
+            $set: {status: "Cancelled"}
         }
     )
 
-//Delete event
+//Delete event document
 
-    db.event_content.deleteOne({eventId: "13"})
+    db.event_content.deleteOne({eventId: 101})

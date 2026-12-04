@@ -96,7 +96,8 @@ class TicketingApp(ctk.CTk):
             [("api", "FastAPI"), ("postgres", "PostgreSQL (Supabase)"), ("mongo", "MongoDB"), ("redis", "Redis")]
         ):
             row = ctk.CTkFrame(side, fg_color="transparent")
-            row.grid(row=6 + i, column=0, padx=20, sticky="ew")
+            if key != "api":  # API status is still tracked, just not shown
+                row.grid(row=6 + i, column=0, padx=20, sticky="ew")
             lbl = ctk.CTkLabel(row, text=f"●  {label}", anchor="w", text_color=COLORS["off"])
             lbl.pack(side="left")
             self.status_labels[key] = lbl
